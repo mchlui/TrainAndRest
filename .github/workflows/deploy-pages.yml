@@ -31,14 +31,24 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build static web app (BYOK or optional Secrets snapshot)
+      - name: Build static web app (AES-256 encrypted snapshot or BYOK shell)
         env:
           INTERVALS_ICU_API_KEY: ${{ secrets.INTERVALS_ICU_API_KEY }}
           GARMIN_PERSONAL_API_KEY: ${{ secrets.GARMIN_PERSONAL_API_KEY }}
+          GARMIN_CONNECT_PERSONAL_KEY: ${{ secrets.GARMIN_CONNECT_PERSONAL_KEY }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
           DASHBOARD_TIMEZONE: ${{ vars.DASHBOARD_TIMEZONE || 'Asia/Hong_Kong' }}
-          DEFAULT_ANONYMOUS: ${{ vars.DEFAULT_ANONYMOUS || 'true' }}
+          EXPLICIT_DEFAULT_ANON: ${{ vars.DEFAULT_ANONYMOUS }}
         run: |
-          if [ -n "$INTERVALS_ICU_API_KEY" ] || [ -n "$GARMIN_PERSONAL_API_KEY" ]; then
+          if [ -n "$INTERVALS_ICU_API_KEY" ] || [ -n "$GARMIN_PERSONAL_API_KEY" ] || [ -n "$GARMIN_CONNECT_PERSONAL_KEY" ]; then
+            python3 -m pip install --quiet "cryptography>=42.0.0"
+            if [ -n "$EXPLICIT_DEFAULT_ANON" ]; then
+              export DEFAULT_ANONYMOUS="$EXPLICIT_DEFAULT_ANON"
+            elif [ -n "$DASHBOARD_PASSWORD" ]; then
+              export DEFAULT_ANONYMOUS="false"
+            else
+              export DEFAULT_ANONYMOUS="true"
+            fi
             python3 scripts/build_static.py --out dist
           else
             mkdir -p dist/static

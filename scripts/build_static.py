@@ -27,6 +27,7 @@ from app.clients import (  # noqa: E402
     resolve_garmin_key,
     resolve_intervals_key,
 )
+from app.crypto_box import encrypt_payload  # noqa: E402
 
 
 def main() -> int:
@@ -34,10 +35,17 @@ def main() -> int:
     parser.add_argument("--out", default=str(ROOT / "dist"), help="Output directory (default: ./dist)")
     parser.add_argument("--anon", action="store_true", help="Enable anonymous privacy mode by default")
     parser.add_argument("--single-file", action="store_true", help="Inline CSS, JS, and JSON into a single standalone index.html")
+    parser.add_argument("--password", default="", help="Optional AES-256-GCM password (defaults to DASHBOARD_PASSWORD env var)")
     args = parser.parse_args()
 
     load_dotenv_if_present(str(ROOT / ".env"))
-    default_anon = os.environ.get("DEFAULT_ANONYMOUS", "false").strip().lower() in ("1", "true", "yes")
+    password = (args.password or os.environ.get("DASHBOARD_PASSWORD", "")).strip()
+
+    raw_default_anon = os.environ.get("DEFAULT_ANONYMOUS", "").strip().lower()
+    if raw_default_anon:
+        default_anon = raw_default_anon in ("1", "true", "yes")
+    else:
+        default_anon = False
     use_anon = args.anon or default_anon
 
     iv_key = resolve_intervals_key()
@@ -52,6 +60,7 @@ def main() -> int:
     gm_raw = fetch_garmin_bundle(gm_key, yesterday=yest_str, today=today_str)
 
     payload = build_dashboard_payload(iv_raw, gm_raw, anonymous=use_anon)
+    output_obj = encrypt_payload(payload, password) if password else payload
 
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -62,7 +71,7 @@ def main() -> int:
     js = (static_src / "app.js").read_text(encoding="utf-8")
 
     if args.single_file:
-        embedded_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+        embedded_json = json.dumps(output_obj, ensure_ascii=False).replace("</", "<\\/")
         html = html.replace(
             '<link rel="stylesheet" href="./static/styles.css" id="external-css-link" />',
             f"<style>\n{css}\n</style>",
@@ -83,11 +92,14 @@ def main() -> int:
         shutil.copyfile(static_src / "app.js", static_dst / "app.js")
         (out_dir / "index.html").write_text(html, encoding="utf-8")
         (out_dir / "data.json").write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2),
+            json.dumps(output_obj, ensure_ascii=False, indent=2 if not password else None),
             encoding="utf-8",
         )
 
-    print(f"Built static dashboard in {out_dir} (anonymous={use_anon}, single_file={args.single_file})")
+    print(
+        f"Built static dashboard in {out_dir} "
+        f"(encrypted={bool(password)}, anonymous={use_anon}, single_file={args.single_file})"
+    )
     return 0
 
 

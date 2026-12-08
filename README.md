@@ -42,9 +42,17 @@ docker run --rm -p 8000:8000 intervals-garmin-dashboard
 
 > *進階（個人自用免填）：如果你係自己一個人自架，亦可以 `cp .env.example .env` 填入預設環境變數 Key，並可選配 `DASHBOARD_ACCESS_TOKEN` 通行碼保護。*
 
-### 方式 2：GitHub Pages 純前端模式
+### 方式 2：GitHub Pages 模式（支援 AES-256-GCM 密碼加密雙源同步 或 純前端 BYOK）
 
-Repo 內置 [`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml)，喺 GitHub Repo **Settings → Pages → Source** 揀 **GitHub Actions** 即可自動部署公開網頁。任何用家打開 GitHub Pages 網址後，喺右上角輸入自己嘅 **Intervals.icu API Key**，瀏覽器就會直接向 Intervals.icu 拉取最新只讀數據並儲存 Key 喺自己部機。
+Repo 內置 [`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml)（預設每日香港時間 09:00、12:00、23:00 自動執行），喺 GitHub Repo **Settings → Pages → Source** 揀 **GitHub Actions** 即可部署：
+
+- **私密雙源加密模式（推薦個人自用，突破 Garmin CORS 且街外人零數據可見）**：
+  喺 Repo **Settings → Secrets and variables → Actions** 新增三個 Secrets：
+  - `INTERVALS_ICU_API_KEY`
+  - `GARMIN_PERSONAL_API_KEY`
+  - `DASHBOARD_PASSWORD`（你自己設定嘅解鎖密碼）
+  GitHub Actions 後台拉齊 Intervals.icu + Garmin Body Battery / 睡眠階段數據後，會以 **AES-256-GCM（PBKDF2 600,000 次迭代）** 加密成密文先發佈上 GitHub Pages。街外人打開網頁或下載 `data.json` 只會見到密文亂碼；只有你喺自己瀏覽器輸入密碼，先會透過瀏覽器原生 Web Crypto API 本機解密顯示。
+- **純前端 BYOK 模式**：若唔設定任何 GitHub Secrets，任何用家打開網頁後可喺右上角輸入自己嘅 **Intervals.icu API Key**，由瀏覽器直接向 Intervals.icu 拉取最新只讀數據並儲存 Key 喺自己部機。
 
 ---
 

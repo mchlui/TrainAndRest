@@ -137,6 +137,66 @@ class DashboardUnitTests(unittest.TestCase):
             body = json.loads(resp.body.decode("utf-8"))
             self.assertTrue(body.get("needs_keys"))
 
+    def test_aes256_gcm_encryption_and_webcrypto_compat(self):
+        import json
+        import shutil
+        import subprocess
+        from app.crypto_box import decrypt_payload, encrypt_payload
+
+        sample = {
+            "meta": {"athlete_name": "mchlui", "timezone": "Asia/Hong_Kong"},
+            "coaching": {"headline": "昨晚深睡充足，Body Battery 充到 92！"},
+            "vitals": {"latest": {"hrv": 61.5, "rhr": 49}},
+        }
+        envelope = encrypt_payload(sample, "MySecretPass#2026", iterations=10_000)
+        self.assertTrue(envelope["encrypted"])
+        self.assertEqual(envelope["alg"], "AES-256-GCM")
+
+        # Ensure zero plaintext leaks in serialized JSON envelope
+        serialized = json.dumps(envelope, ensure_ascii=False)
+        self.assertNotIn("mchlui", serialized)
+        self.assertNotIn("Body Battery", serialized)
+        self.assertNotIn("61.5", serialized)
+
+        # Round-trip in Python
+        recovered = decrypt_payload(envelope, "MySecretPass#2026")
+        self.assertEqual(recovered, sample)
+
+        # Wrong password must fail authentication tag verification
+        with self.assertRaises(Exception):
+            decrypt_payload(envelope, "WrongPassword")
+
+        # Cross-verify against W3C standard Web Crypto API (identical to browser crypto.subtle)
+        if shutil.which("node"):
+            node_script = """
+            const env = JSON.parse(process.argv[1]);
+            const pw = process.argv[2];
+            (async () => {
+              const b64 = (s) => Uint8Array.from(Buffer.from(s, "base64"));
+              const baseKey = await globalThis.crypto.subtle.importKey(
+                "raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveKey"]
+              );
+              const aesKey = await globalThis.crypto.subtle.deriveKey(
+                { name: "PBKDF2", salt: b64(env.salt), iterations: env.iter, hash: "SHA-256" },
+                baseKey,
+                { name: "AES-GCM", length: 256 },
+                false,
+                ["decrypt"]
+              );
+              const plain = await globalThis.crypto.subtle.decrypt(
+                { name: "AES-GCM", iv: b64(env.iv) }, aesKey, b64(env.ct)
+              );
+              process.stdout.write(new TextDecoder("utf-8").decode(plain));
+            })().catch((e) => { console.error(e); process.exit(1); });
+            """
+            proc = subprocess.run(
+                ["node", "-e", node_script, serialized, "MySecretPass#2026"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(json.loads(proc.stdout), sample)
+
 
 if __name__ == "__main__":
     unittest.main()

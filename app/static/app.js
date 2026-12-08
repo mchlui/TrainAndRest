@@ -12,6 +12,8 @@
     iv: "ig_byok_intervals_key",
     gm: "ig_byok_garmin_key",
     mode: "ig_byok_storage_mode",
+    pw: "ig_dash_unlock_pw",
+    pwMode: "ig_dash_unlock_mode",
   };
 
   const state = {
@@ -22,6 +24,10 @@
     trendMode: "load",
     selectedSplit: 0,
     isStaticOnly: false,
+    hasEncryptedSnapshot: false,
+    encryptedEnvelope: null,
+    isUnlocked: false,
+    preferByokOverSnapshot: false,
   };
 
   function getStoredKeys() {
@@ -60,6 +66,70 @@
     syncKeysButtonState();
   }
 
+  function getStoredPassword() {
+    const sessPw = sessionStorage.getItem(STORAGE_KEYS.pw) || "";
+    if (sessPw) {
+      return { pw: sessPw.trim(), mode: "session" };
+    }
+    const locPw = localStorage.getItem(STORAGE_KEYS.pw) || "";
+    return {
+      pw: locPw.trim(),
+      mode: localStorage.getItem(STORAGE_KEYS.pwMode) || "local",
+    };
+  }
+
+  function saveStoredPassword(pw, mode) {
+    localStorage.removeItem(STORAGE_KEYS.pw);
+    sessionStorage.removeItem(STORAGE_KEYS.pw);
+    localStorage.setItem(STORAGE_KEYS.pwMode, mode);
+    const store = mode === "session" ? sessionStorage : localStorage;
+    if (pw) store.setItem(STORAGE_KEYS.pw, pw);
+  }
+
+  function clearStoredPassword() {
+    localStorage.removeItem(STORAGE_KEYS.pw);
+    sessionStorage.removeItem(STORAGE_KEYS.pw);
+  }
+
+  function b64ToBytes(b64) {
+    const bin = atob(b64);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return arr;
+  }
+
+  async function decryptEnvelopeInBrowser(envelope, password) {
+    if (!window.crypto || !window.crypto.subtle) {
+      throw new Error("此瀏覽器環境不支援 Web Crypto（請使用 HTTPS 或 localhost 開啟）。");
+    }
+    const enc = new TextEncoder();
+    const salt = b64ToBytes(envelope.salt);
+    const iv = b64ToBytes(envelope.iv);
+    const ct = b64ToBytes(envelope.ct);
+    const iterations = Number(envelope.iter) || 600000;
+
+    const baseKey = await window.crypto.subtle.importKey(
+      "raw",
+      enc.encode(password),
+      "PBKDF2",
+      false,
+      ["deriveKey"]
+    );
+    const aesKey = await window.crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt, iterations, hash: "SHA-256" },
+      baseKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["decrypt"]
+    );
+    const plainBuf = await window.crypto.subtle.decrypt(
+      { name: "AES-GCM", iv },
+      aesKey,
+      ct
+    );
+    return JSON.parse(new TextDecoder("utf-8").decode(plainBuf));
+  }
+
   function esc(val) {
     if (val === null || val === undefined) return "";
     return String(val)
@@ -86,6 +156,140 @@
   const inputIv = document.getElementById("input-intervals-key");
   const inputGm = document.getElementById("input-garmin-key");
   const selectMode = document.getElementById("select-storage-mode");
+
+  // Encrypted Snapshot Unlock Modal wiring
+  const unlockModal = document.getElementById("unlock-modal");
+  const btnLock = document.getElementById("btn-lock");
+  const inputUnlockPw = document.getElementById("input-unlock-pw");
+  const selectPwMode = document.getElementById("select-pw-storage-mode");
+  const unlockErrorEl = document.getElementById("unlock-error");
+  const btnSubmitUnlock = document.getElementById("btn-submit-unlock");
+
+  function syncLockButtonState() {
+    if (!btnLock) return;
+    if (!state.hasEncryptedSnapshot) {
+      btnLock.hidden = true;
+      return;
+    }
+    btnLock.hidden = false;
+    btnLock.classList.toggle("key-badge-active", state.isUnlocked);
+    btnLock.textContent = state.isUnlocked ? "已解鎖（點擊上鎖）" : "密碼解鎖";
+  }
+
+  function renderLockedState() {
+    state.data = null;
+    state.isUnlocked = false;
+    syncLockButtonState();
+    showError("");
+    document.getElementById("dot-intervals").className = "dot";
+    document.getElementById("dot-garmin").className = "dot";
+    document.getElementById("header-meta").textContent = "已啟用 AES-256-GCM 密碼保護 · 請輸入密碼喺瀏覽器本機解鎖";
+    document.getElementById("footer-sync").textContent = "加密快照保護中（未解鎖前零明文載入）";
+    document.getElementById("verdict-badges").innerHTML = `<span class="tone-badge tone-good">AES-256-GCM 加密保護</span>`;
+    document.getElementById("verdict-headline").textContent = "呢份訓練同 Garmin 恢復數據已安全上鎖，街外人無法讀取任何內容。請點擊右上角「密碼解鎖」輸入密碼查看。";
+    document.getElementById("readiness-ring").innerHTML = "";
+    ["kpi-tsb", "kpi-tsb-delta", "kpi-hrv", "kpi-hrv-status", "kpi-bb", "kpi-bb-charged", "kpi-sleep", "kpi-sleep-delta"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = "—";
+    });
+    ["bb-chart", "trend-chart", "trend-legend", "overview-vitals-strip", "workout-summary-card", "workout-splits-card", "workout-dynamics-card", "hrv-detail-card", "sleep-detail-card", "timeline-table-card", "advice-cards-grid"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = "";
+    });
+    document.getElementById("bb-caption").textContent = "解鎖後顯示 Garmin Body Battery 時間序列曲線";
+  }
+
+  function openUnlockModal(errMsg) {
+    const { mode } = getStoredPassword();
+    inputUnlockPw.value = "";
+    inputUnlockPw.type = "password";
+    document.getElementById("btn-toggle-pw-vis").textContent = "顯示";
+    selectPwMode.value = mode;
+    if (errMsg) {
+      unlockErrorEl.hidden = false;
+      unlockErrorEl.textContent = errMsg;
+    } else {
+      unlockErrorEl.hidden = true;
+      unlockErrorEl.textContent = "";
+    }
+    unlockModal.hidden = false;
+    setTimeout(() => inputUnlockPw.focus(), 30);
+  }
+
+  function closeUnlockModal() {
+    unlockModal.hidden = true;
+  }
+
+  if (btnLock) {
+    btnLock.addEventListener("click", () => {
+      if (state.isUnlocked) {
+        clearStoredPassword();
+        renderLockedState();
+        openUnlockModal();
+      } else {
+        openUnlockModal();
+      }
+    });
+  }
+
+  document.getElementById("btn-close-unlock").addEventListener("click", closeUnlockModal);
+  unlockModal.addEventListener("click", (e) => {
+    if (e.target === unlockModal) closeUnlockModal();
+  });
+
+  document.getElementById("btn-toggle-pw-vis").addEventListener("click", (e) => {
+    const isPw = inputUnlockPw.type === "password";
+    inputUnlockPw.type = isPw ? "text" : "password";
+    e.currentTarget.textContent = isPw ? "隱藏" : "顯示";
+  });
+
+  document.getElementById("btn-unlock-use-byok").addEventListener("click", () => {
+    state.preferByokOverSnapshot = true;
+    closeUnlockModal();
+    if (getStoredKeys().iv) {
+      loadDashboard(true);
+    } else {
+      openKeysModal();
+    }
+  });
+
+  document.getElementById("unlock-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const pw = inputUnlockPw.value.trim();
+    if (!pw) {
+      unlockErrorEl.hidden = false;
+      unlockErrorEl.textContent = "請輸入解鎖密碼。";
+      return;
+    }
+    if (!state.encryptedEnvelope) return;
+
+    btnSubmitUnlock.disabled = true;
+    btnSubmitUnlock.textContent = "本機解密中…";
+    unlockErrorEl.hidden = true;
+    try {
+      const decrypted = await decryptEnvelopeInBrowser(state.encryptedEnvelope, pw);
+      saveStoredPassword(pw, selectPwMode.value);
+      state.data = decrypted;
+      state.data.meta = state.data.meta || {};
+      state.data.meta.key_source = "encrypted_pages";
+      state.isStaticOnly = true;
+      state.isUnlocked = true;
+      state.preferByokOverSnapshot = false;
+      if (state.data.activity && state.data.activity.splits && state.data.activity.splits.length > 0) {
+        state.selectedSplit = state.data.activity.splits.length - 1;
+      }
+      closeUnlockModal();
+      syncLockButtonState();
+      renderAll();
+    } catch (_) {
+      unlockErrorEl.hidden = false;
+      unlockErrorEl.textContent = "密碼唔正確，無法解開 AES-256-GCM 密文，請檢查後重試。";
+      inputUnlockPw.select();
+    } finally {
+      btnSubmitUnlock.disabled = false;
+      btnSubmitUnlock.textContent = "解鎖並顯示數據";
+    }
+  });
 
   function syncKeysButtonState() {
     const { iv, gm, mode } = getStoredKeys();
@@ -124,7 +328,10 @@
     if (e.target === modal) closeKeysModal();
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !modal.hidden) closeKeysModal();
+    if (e.key === "Escape") {
+      if (!modal.hidden) closeKeysModal();
+      if (!unlockModal.hidden) closeUnlockModal();
+    }
   });
 
   document.getElementById("btn-toggle-iv-vis").addEventListener("click", (e) => {
@@ -141,6 +348,7 @@
 
   document.getElementById("btn-clear-keys").addEventListener("click", () => {
     clearStoredKeys();
+    state.preferByokOverSnapshot = false;
     inputIv.value = "";
     inputGm.value = "";
     closeKeysModal();
@@ -149,7 +357,10 @@
 
   document.getElementById("keys-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    saveStoredKeys(inputIv.value.trim(), inputGm.value.trim(), selectMode.value);
+    const ivVal = inputIv.value.trim();
+    const gmVal = inputGm.value.trim();
+    saveStoredKeys(ivVal, gmVal, selectMode.value);
+    state.preferByokOverSnapshot = Boolean(ivVal || gmVal);
     closeKeysModal();
     loadDashboard(true);
   });
@@ -444,19 +655,63 @@
     };
   }
 
+  async function tryApplySnapshot(snap) {
+    if (!snap || typeof snap !== "object") return false;
+
+    if (snap.encrypted === true) {
+      state.hasEncryptedSnapshot = true;
+      state.encryptedEnvelope = snap;
+      const { pw } = getStoredPassword();
+      if (pw) {
+        try {
+          const decrypted = await decryptEnvelopeInBrowser(snap, pw);
+          state.data = decrypted;
+          state.data.meta = state.data.meta || {};
+          state.data.meta.key_source = "encrypted_pages";
+          state.isStaticOnly = true;
+          state.isUnlocked = true;
+          if (state.data.activity && state.data.activity.splits && state.data.activity.splits.length > 0) {
+            state.selectedSplit = state.data.activity.splits.length - 1;
+          }
+          syncLockButtonState();
+          renderAll();
+          return true;
+        } catch (_) {
+          clearStoredPassword();
+          renderLockedState();
+          openUnlockModal("已儲存嘅舊密碼未能解開最新密文，請重新輸入密碼。");
+          return true;
+        }
+      }
+      renderLockedState();
+      openUnlockModal();
+      return true;
+    }
+
+    state.hasEncryptedSnapshot = false;
+    state.isUnlocked = false;
+    syncLockButtonState();
+    state.data = snap;
+    state.isStaticOnly = true;
+    if (state.data.activity && state.data.activity.splits && state.data.activity.splits.length > 0) {
+      state.selectedSplit = state.data.activity.splits.length - 1;
+    }
+    renderAll();
+    return true;
+  }
+
   async function loadDashboard(forceRefresh) {
     const stored = getStoredKeys();
     const hasLocalKeys = Boolean(stored.iv || stored.gm);
 
-    if (window.__PRELOADED_DATA__ && !forceRefresh && !hasLocalKeys) {
-      state.data = window.__PRELOADED_DATA__;
-      state.isStaticOnly = true;
-      renderAll();
-      return;
+    if (window.__PRELOADED_DATA__ && !forceRefresh && !state.preferByokOverSnapshot) {
+      if (await tryApplySnapshot(window.__PRELOADED_DATA__)) {
+        return;
+      }
     }
 
     btnRefresh.disabled = true;
-    btnRefresh.textContent = forceRefresh ? "正在拉取最新 API…" : "載入中…";
+    btnRefresh.textContent = forceRefresh ? "正在拉取最新數據…" : "載入中…";
     showError("");
 
     try {
@@ -491,13 +746,17 @@
         return;
       }
 
-      if (resp && resp.ok) {
+      const respCt = (resp && resp.headers && resp.headers.get("content-type")) || "";
+      if (resp && resp.ok && respCt.includes("application/json")) {
         const body = await resp.json();
         if (body && body.needs_keys) {
           document.getElementById("header-meta").textContent = body.message;
           openKeysModal();
           return;
         }
+        state.hasEncryptedSnapshot = false;
+        state.isUnlocked = false;
+        syncLockButtonState();
         state.data = body;
         state.isStaticOnly = false;
         if (state.data.activity && state.data.activity.splits && state.data.activity.splits.length > 0) {
@@ -507,8 +766,25 @@
         return;
       }
 
-      // No Python backend available (e.g. hosted on GitHub Pages):
-      // If user saved an Intervals.icu API key locally, fetch directly from Intervals.icu via CORS!
+      // Static hosting (e.g. GitHub Pages):
+      // 1. Check for AES-256-GCM encrypted (or static) ./data.json built by GitHub Actions first,
+      //    so full dual-source Garmin Body Battery + Sleep Stages load cleanly without CORS errors!
+      if (!state.preferByokOverSnapshot) {
+        try {
+          const staticResp = await fetch(`./data.json?t=${Date.now()}`, { cache: "no-store" });
+          const staticCt = (staticResp.headers && staticResp.headers.get("content-type")) || "";
+          if (staticResp.ok && (staticCt.includes("json") || staticCt.includes("text/plain") || !staticCt)) {
+            const snap = await staticResp.json();
+            if (await tryApplySnapshot(snap)) {
+              return;
+            }
+          }
+        } catch (_) {
+          // Ignore and fall back to browser-direct BYOK mode
+        }
+      }
+
+      // 2. Browser-direct Intervals.icu CORS mode if user saved an Intervals.icu API key locally
       if (stored.iv) {
         state.data = await fetchIntervalsDirectFromBrowser(stored.iv, Boolean(stored.gm));
         state.isStaticOnly = false;
@@ -519,16 +795,7 @@
         return;
       }
 
-      // Otherwise check for static ./data.json snapshot
-      const staticResp = await fetch("./data.json", { cache: "no-store" });
-      if (staticResp.ok) {
-        state.data = await staticResp.json();
-        state.isStaticOnly = true;
-        renderAll();
-        return;
-      }
-
-      // Prompt user to enter their own local API key
+      // 3. Prompt user to enter their own local API key
       openKeysModal();
       showError("請喺「API Key 設定」輸入你嘅個人只讀 API Key（只會儲存在你自己嘅瀏覽器）。");
     } catch (err) {
@@ -546,18 +813,26 @@
     const meta = d.meta || {};
     const displayAthlete = state.anon ? "運動員（匿名分享）" : (meta.athlete_name || "Athlete");
     const keySourceLabel =
-      meta.key_source === "browser_local"
-        ? "本機瀏覽器 Key"
-        : meta.key_source === "browser_direct_cors"
-          ? "瀏覽器直連 Key"
-          : "伺服器預設 Key";
+      meta.key_source === "encrypted_pages"
+        ? "AES-256 本機解密（雙源同步）"
+        : meta.key_source === "browser_local"
+          ? "本機瀏覽器 Key"
+          : meta.key_source === "browser_direct_cors"
+            ? "瀏覽器直連 Key"
+            : "伺服器預設 Key";
 
     document.getElementById("header-meta").innerHTML =
       `運動員：<strong>${esc(displayAthlete)}</strong> · 裝置：${esc(meta.device || "Garmin")} · 時區：${esc(meta.timezone)} · ` +
       `窗口：${esc((meta.window || {}).yesterday)} 至 ${esc((meta.window || {}).today)} · 憑證來源：<strong>${esc(keySourceLabel)}</strong>`;
 
     document.getElementById("footer-sync").textContent =
-      `API 讀取時間：${meta.fetched_at_local || "—"}${meta.from_cache ? "（快取）" : "（即時直連）"}`;
+      `API 讀取時間：${meta.fetched_at_local || "—"}${
+        meta.key_source === "encrypted_pages"
+          ? "（AES-256-GCM 加密快照）"
+          : meta.from_cache
+            ? "（快取）"
+            : "（即時直連）"
+      }`;
 
     const ivOk = ((meta.sources || {}).intervals || {}).ok;
     const gmOk = ((meta.sources || {}).garmin || {}).ok;

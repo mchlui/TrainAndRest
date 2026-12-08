@@ -27,6 +27,9 @@
           <span class="dot" id="dot-garmin"></span>
           <span>Garmin API</span>
         </span>
+        <button type="button" class="btn" id="btn-lock" hidden title="解鎖或立即重新鎖定 AES-256 加密數據">
+          密碼解鎖
+        </button>
         <button type="button" class="btn" id="btn-keys" title="喺你自己部機嘅瀏覽器設定或清除個人 API Key">
           API Key 設定
         </button>
@@ -221,6 +224,50 @@
           <div style="display:flex;gap:8px;">
             <button type="button" class="btn" id="btn-cancel-modal">取消</button>
             <button type="submit" class="btn btn-primary" id="btn-save-keys">儲存並即時拉取數據</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- AES-256-GCM Encrypted Snapshot Unlock Modal -->
+  <div id="unlock-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="unlock-modal-title" hidden>
+    <div class="modal-dialog">
+      <div class="modal-head">
+        <div>
+          <h2 id="unlock-modal-title">私密數據解鎖（AES-256-GCM 加密保護）</h2>
+          <p>呢份訓練同 Garmin 恢復數據已透過 <strong>AES-256-GCM</strong> 加密，街外人無法讀取任何一粒數字。請輸入你設定嘅密碼喺瀏覽器本機即時解密。</p>
+        </div>
+        <button type="button" class="btn" id="btn-close-unlock" aria-label="關閉解鎖視窗">✕</button>
+      </div>
+
+      <form id="unlock-form" autocomplete="off">
+        <div class="form-field">
+          <label for="input-unlock-pw">
+            <span>解鎖密碼（DASHBOARD_PASSWORD）</span>
+            <span style="color:var(--text-muted);font-weight:400;">瀏覽器本機 Web Crypto 解密</span>
+          </label>
+          <div class="input-row">
+            <input type="password" id="input-unlock-pw" class="text-input" placeholder="輸入你喺 GitHub Secrets 設定嘅 DASHBOARD_PASSWORD" />
+            <button type="button" class="btn" id="btn-toggle-pw-vis">顯示</button>
+          </div>
+          <div class="form-hint" id="unlock-error" style="color:var(--status-bad);font-weight:600;" hidden></div>
+        </div>
+
+        <div class="form-field">
+          <label for="select-pw-storage-mode">
+            <span>密碼本機記住方式</span>
+          </label>
+          <select id="select-pw-storage-mode" class="select-input">
+            <option value="local">記住喺呢部裝置嘅瀏覽器（localStorage — 下次開網頁自動解鎖）</option>
+            <option value="session">只限今次分頁（sessionStorage — 閂分頁即自動重新上鎖）</option>
+          </select>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn" id="btn-unlock-use-byok" title="如果你係訪客，可改為輸入你自己嘅 Intervals.icu API Key">改用自攜 API Key</button>
+          <div style="display:flex;gap:8px;">
+            <button type="submit" class="btn btn-primary" id="btn-submit-unlock">解鎖並顯示數據</button>
           </div>
         </div>
       </form>
