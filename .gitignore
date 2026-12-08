@@ -1,0 +1,21 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Secrets & environment files (NEVER commit API keys)
+.env
+.env.*
+!.env.example
+*token*.json
+*api-key*
+
+# Local static builds / data snapshots
+dist/
+*.log
+.DS_Store

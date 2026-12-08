@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-HK" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>訓練同恢復即時儀表板｜Intervals.icu × Garmin</title>
+  <meta name="description" content="以繁體中文及自然廣東話即時分析 Intervals.icu 與 Garmin Connect 只讀訓練負荷、睡眠、HRV 及 Body Battery 恢復狀況。" />
+  <link rel="stylesheet" href="./static/styles.css" id="external-css-link" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="title-group">
+        <h1>
+          <span>訓練同恢復狀況儀表板</span>
+          <span class="readonly-tag">嚴格只讀 API</span>
+        </h1>
+        <p class="meta-subtitle" id="header-meta">正在經 API 即時讀取最新訓練同恢復數據…</p>
+      </div>
+
+      <div class="toolbar">
+        <span class="source-chip" id="chip-intervals">
+          <span class="dot" id="dot-intervals"></span>
+          <span>Intervals.icu</span>
+        </span>
+        <span class="source-chip" id="chip-garmin">
+          <span class="dot" id="dot-garmin"></span>
+          <span>Garmin API</span>
+        </span>
+        <button type="button" class="btn" id="btn-anon" aria-pressed="false" title="隱藏姓名、年齡等個人資料方便分享">
+          匿名分享：關
+        </button>
+        <button type="button" class="btn" id="btn-theme" title="切換深色／淺色主題">
+          淺色主題
+        </button>
+        <button type="button" class="btn btn-primary" id="btn-refresh" title="強制略過快取，即時向 Intervals.icu 同 Garmin 拉最新數據">
+          即時刷新 API
+        </button>
+      </div>
+    </header>
+
+    <div id="error-banner" class="status-banner" hidden></div>
+
+    <!-- Executive Cantonese Verdict -->
+    <section class="verdict-card" aria-label="綜合評估">
+      <div class="verdict-copy">
+        <div class="badge-row" id="verdict-badges"></div>
+        <p class="verdict-text" id="verdict-headline">載入緊最新身體恢復同訓練負荷分析…</p>
+      </div>
+      <div class="readiness-gauge" id="readiness-ring"></div>
+    </section>
+
+    <!-- 4 KPI Cards -->
+    <section class="kpi-grid" aria-label="關鍵指標">
+      <article class="card kpi-card">
+        <div class="kpi-header">
+          <span>體能狀態 Form (TSB)</span>
+          <span class="kpi-delta tabular" id="kpi-tsb-delta">—</span>
+        </div>
+        <div class="kpi-value tabular" id="kpi-tsb">—</div>
+        <div class="kpi-sub tabular" id="kpi-tsb-sub">CTL — · ATL — · 負荷比 —</div>
+      </article>
+
+      <article class="card kpi-card">
+        <div class="kpi-header">
+          <span>HRV 狀態（Garmin）</span>
+          <span class="kpi-delta tabular" id="kpi-hrv-status">—</span>
+        </div>
+        <div class="kpi-value tabular" id="kpi-hrv">—</div>
+        <div class="kpi-sub tabular" id="kpi-hrv-sub">個人平衡區 —</div>
+      </article>
+
+      <article class="card kpi-card">
+        <div class="kpi-header">
+          <span>Body Battery 電量</span>
+          <span class="kpi-delta text-good tabular" id="kpi-bb-charged">—</span>
+        </div>
+        <div class="kpi-value tabular" id="kpi-bb">—</div>
+        <div class="kpi-sub tabular" id="kpi-bb-sub">峰值 — · 最新 —</div>
+      </article>
+
+      <article class="card kpi-card">
+        <div class="kpi-header">
+          <span>昨晚睡眠</span>
+          <span class="kpi-delta tabular" id="kpi-sleep-delta">—</span>
+        </div>
+        <div class="kpi-value tabular" id="kpi-sleep">—</div>
+        <div class="kpi-sub tabular" id="kpi-sleep-sub">時長 —</div>
+      </article>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="tab-strip" role="tablist" aria-label="儀表板分頁">
+      <button type="button" role="tab" class="tab-btn" id="tab-overview" aria-selected="true" data-target="panel-overview">
+        總覽同 Body Battery
+      </button>
+      <button type="button" role="tab" class="tab-btn" id="tab-workout" aria-selected="false" data-target="panel-workout">
+        最新訓練拆解
+      </button>
+      <button type="button" role="tab" class="tab-btn" id="tab-recovery" aria-selected="false" data-target="panel-recovery">
+        睡眠・HRV・壓力深度分析
+      </button>
+      <button type="button" role="tab" class="tab-btn" id="tab-advice" aria-selected="false" data-target="panel-advice">
+        廣東話教練建議
+      </button>
+    </nav>
+
+    <!-- PANEL 1: OVERVIEW -->
+    <main>
+      <section id="panel-overview" class="tab-panel" role="tabpanel">
+        <article class="card">
+          <div class="section-head">
+            <div>
+              <h2>Garmin Body Battery 身體電量曲線</h2>
+              <p>切換檢視今日最新充電／消耗曲線同尋日全日走勢</p>
+            </div>
+            <div class="segmented">
+              <button type="button" class="seg-btn" id="seg-bb-today" data-active="true">今日</button>
+              <button type="button" class="seg-btn" id="seg-bb-yest" data-active="false">尋日</button>
+            </div>
+          </div>
+          <div id="bb-chart" class="chart-box"></div>
+          <p class="callout-note" id="bb-caption">—</p>
+        </article>
+
+        <article class="card">
+          <div class="section-head">
+            <div>
+              <h2>近三日負荷同恢復走勢</h2>
+              <p>結合 Intervals.icu 負荷模型（CTL / ATL / TSB）同 Garmin HRV 平衡帶</p>
+            </div>
+            <div class="segmented">
+              <button type="button" class="seg-btn" id="seg-trend-load" data-active="true">體能 / 疲勞 / Form</button>
+              <button type="button" class="seg-btn" id="seg-trend-rec" data-active="false">HRV / 睡眠分數 / RHR</button>
+            </div>
+          </div>
+          <div id="trend-chart" class="chart-box"></div>
+          <div id="trend-legend" class="legend-row"></div>
+        </article>
+
+        <div class="mini-grid-4" id="overview-vitals-strip"></div>
+      </section>
+
+      <!-- PANEL 2: WORKOUT -->
+      <section id="panel-workout" class="tab-panel" role="tabpanel" hidden>
+        <article class="card" id="workout-summary-card"></article>
+        <article class="card" id="workout-splits-card"></article>
+        <article class="card" id="workout-dynamics-card"></article>
+      </section>
+
+      <!-- PANEL 3: DEEP RECOVERY -->
+      <section id="panel-recovery" class="tab-panel" role="tabpanel" hidden>
+        <article class="card" id="hrv-detail-card"></article>
+        <article class="card" id="sleep-detail-card"></article>
+        <article class="card" id="timeline-table-card"></article>
+      </section>
+
+      <!-- PANEL 4: CANTONESE ADVICE -->
+      <section id="panel-advice" class="tab-panel" role="tabpanel" hidden>
+        <div class="advice-grid" id="advice-cards-grid"></div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>嚴格只讀模式 · Intervals.icu API × Garmin Connect Personal API · 絕不修改任何活動、計劃或帳戶設定</span>
+      <span id="footer-sync" class="tabular">—</span>
+    </footer>
+  </div>
+
+  <script>
+    window.__PRELOADED_DATA__ = window.__PRELOADED_DATA__ || null;
+  </script>
+  <script src="./static/app.js" id="external-js-script"></script>
+</body>
+</html>
