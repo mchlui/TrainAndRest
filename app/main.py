@@ -1,4 +1,4 @@
-"""FastAPI live read-only server for Intervals.icu + Garmin Connect Personal API dashboard."""
+"""FastAPI live read-only server supporting both user-supplied local BYOK keys and server env keys."""
 
 from __future__ import annotations
 
@@ -28,15 +28,15 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 app = FastAPI(
     title="Intervals.icu × Garmin 訓練及恢復即時儀表板",
-    description="嚴格只讀 API 整合服務：即時拉取過去一日最新訓練及恢復數據，絕不修改任何帳戶資料或向外傳送。",
-    version="1.0.0",
+    description="嚴格只讀 API 整合服務：支援用家自攜 API Key (BYOK 儲存於瀏覽器本機) 即時拉取數據，後端零儲存他人資料。",
+    version="1.1.0",
 )
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
-class LiveCache:
-    """Short-TTL in-memory cache so sharing links doesn't hammer Garmin/Intervals rate limits."""
+class ServerKeyCache:
+    """Short-TTL cache ONLY for server-configured default keys (BYOK requests are never cached on server)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -70,7 +70,7 @@ class LiveCache:
             return iv_data, gm_data, False
 
 
-_CACHE = LiveCache()
+_SERVER_CACHE = ServerKeyCache()
 
 
 def _verify_access_token(
@@ -95,6 +95,8 @@ def health_check() -> dict[str, Any]:
     return {
         "status": "ok",
         "read_only": True,
+        "byok_supported": True,
+        "server_keys_configured": bool(resolve_intervals_key() or resolve_garmin_key()),
         "intervals_configured": bool(resolve_intervals_key()),
         "garmin_configured": bool(resolve_garmin_key()),
         "passcode_protected": bool(os.environ.get("DASHBOARD_ACCESS_TOKEN", "").strip()),
@@ -107,15 +109,43 @@ def get_live_dashboard(
     anon: bool | None = Query(default=None, description="匿名分享模式（隱藏姓名、實際年齡等個人識別資訊）"),
     token: str | None = Query(default=None, description="可選存取通行碼"),
     x_access_token: str | None = Header(default=None),
+    x_intervals_api_key: str | None = Header(default=None, description="用家自攜 Intervals.icu API Key（不落盤、不快取）"),
+    x_garmin_api_key: str | None = Header(default=None, description="用家自攜 Garmin Personal API Key（不落盤、不快取）"),
 ) -> JSONResponse:
-    _verify_access_token(token, x_access_token)
+    user_iv = (x_intervals_api_key or "").strip()
+    user_gm = (x_garmin_api_key or "").strip()
+    using_byok = bool(user_iv or user_gm)
+
+    # Only require server passcode when reading the server owner's default keys
+    if not using_byok:
+        _verify_access_token(token, x_access_token)
 
     default_anon = os.environ.get("DEFAULT_ANONYMOUS", "false").strip().lower() in ("1", "true", "yes")
     use_anon = default_anon if anon is None else anon
 
-    iv_raw, gm_raw, from_cache = _CACHE.get_or_fetch(force=refresh)
+    if using_byok:
+        # Never fall back to server owner's keys when a user supplies their own BYOK headers,
+        # and never store or cache the user's personal health payload on the server.
+        iv_raw = fetch_intervals_bundle(user_iv) if user_iv else {"ok": False, "error": "未輸入 Intervals.icu API Key"}
+        today_str = iv_raw.get("today") or dt.date.today().isoformat()
+        yest_str = iv_raw.get("yesterday") or (dt.date.today() - dt.timedelta(days=1)).isoformat()
+        gm_raw = fetch_garmin_bundle(user_gm, yesterday=yest_str, today=today_str) if user_gm else {"ok": False, "error": "未輸入 Garmin Personal API Key"}
+        from_cache = False
+    else:
+        if not resolve_intervals_key() and not resolve_garmin_key():
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "needs_keys": True,
+                    "message": "請點擊右上角「API Key 設定」輸入你嘅 Intervals.icu 或 Garmin Personal API Key（只會安全儲存喺你部機嘅瀏覽器）。",
+                },
+                headers={"Cache-Control": "no-store, max-age=0"},
+            )
+        iv_raw, gm_raw, from_cache = _SERVER_CACHE.get_or_fetch(force=refresh)
+
     payload = build_dashboard_payload(iv_raw, gm_raw, anonymous=use_anon)
     payload["meta"]["from_cache"] = from_cache
+    payload["meta"]["key_source"] = "browser_local" if using_byok else "server_env"
     return JSONResponse(
         content=payload,
         headers={"Cache-Control": "no-store, max-age=0"},

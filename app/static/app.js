@@ -1,10 +1,18 @@
-/* Client-side interactive renderer for Intervals.icu × Garmin Cantonese Dashboard.
-   Supports both:
-   1. Live API mode (`GET /api/dashboard` with one-click live refresh & anonymous toggle)
-   2. Static GitHub Pages snapshot mode (`window.__PRELOADED_DATA__` or `./data.json`) */
+/* Client-side interactive renderer & BYOK manager for Intervals.icu × Garmin Cantonese Dashboard.
+   Supports:
+   1. User-supplied API Keys stored safely in the user's own browser (`localStorage` or `sessionStorage`)
+   2. Live FastAPI backend mode (`GET /api/dashboard` passing BYOK headers over HTTPS without server disk/cache persistence)
+   3. Pure static GitHub Pages browser-direct mode (direct CORS read-only fetch from Intervals.icu API when no backend exists!)
+   4. Static preloaded snapshot fallback (`window.__PRELOADED_DATA__` or `./data.json`) */
 
 (function () {
   "use strict";
+
+  const STORAGE_KEYS = {
+    iv: "ig_byok_intervals_key",
+    gm: "ig_byok_garmin_key",
+    mode: "ig_byok_storage_mode",
+  };
 
   const state = {
     data: null,
@@ -15,6 +23,42 @@
     selectedSplit: 0,
     isStaticOnly: false,
   };
+
+  function getStoredKeys() {
+    const sessIv = sessionStorage.getItem(STORAGE_KEYS.iv) || "";
+    const sessGm = sessionStorage.getItem(STORAGE_KEYS.gm) || "";
+    if (sessIv || sessGm) {
+      return { iv: sessIv.trim(), gm: sessGm.trim(), mode: "session" };
+    }
+    const locIv = localStorage.getItem(STORAGE_KEYS.iv) || "";
+    const locGm = localStorage.getItem(STORAGE_KEYS.gm) || "";
+    return {
+      iv: locIv.trim(),
+      gm: locGm.trim(),
+      mode: localStorage.getItem(STORAGE_KEYS.mode) || "local",
+    };
+  }
+
+  function saveStoredKeys(ivKey, gmKey, mode) {
+    localStorage.removeItem(STORAGE_KEYS.iv);
+    localStorage.removeItem(STORAGE_KEYS.gm);
+    sessionStorage.removeItem(STORAGE_KEYS.iv);
+    sessionStorage.removeItem(STORAGE_KEYS.gm);
+    localStorage.setItem(STORAGE_KEYS.mode, mode);
+
+    const store = mode === "session" ? sessionStorage : localStorage;
+    if (ivKey) store.setItem(STORAGE_KEYS.iv, ivKey);
+    if (gmKey) store.setItem(STORAGE_KEYS.gm, gmKey);
+    syncKeysButtonState();
+  }
+
+  function clearStoredKeys() {
+    localStorage.removeItem(STORAGE_KEYS.iv);
+    localStorage.removeItem(STORAGE_KEYS.gm);
+    sessionStorage.removeItem(STORAGE_KEYS.iv);
+    sessionStorage.removeItem(STORAGE_KEYS.gm);
+    syncKeysButtonState();
+  }
 
   function esc(val) {
     if (val === null || val === undefined) return "";
@@ -35,6 +79,80 @@
       el.textContent = msg;
     }
   }
+
+  // Modal & Key UI wiring
+  const modal = document.getElementById("keys-modal");
+  const btnKeys = document.getElementById("btn-keys");
+  const inputIv = document.getElementById("input-intervals-key");
+  const inputGm = document.getElementById("input-garmin-key");
+  const selectMode = document.getElementById("select-storage-mode");
+
+  function syncKeysButtonState() {
+    const { iv, gm, mode } = getStoredKeys();
+    const hasAny = Boolean(iv || gm);
+    btnKeys.classList.toggle("key-badge-active", hasAny);
+    if (hasAny) {
+      const tag = mode === "session" ? "本分頁" : "本機";
+      btnKeys.textContent = `API Key（已存${tag}）`;
+    } else {
+      btnKeys.textContent = "API Key 設定";
+    }
+  }
+  syncKeysButtonState();
+
+  function openKeysModal() {
+    const { iv, gm, mode } = getStoredKeys();
+    inputIv.value = iv;
+    inputGm.value = gm;
+    selectMode.value = mode;
+    inputIv.type = "password";
+    inputGm.type = "password";
+    document.getElementById("btn-toggle-iv-vis").textContent = "顯示";
+    document.getElementById("btn-toggle-gm-vis").textContent = "顯示";
+    modal.hidden = false;
+    setTimeout(() => inputIv.focus(), 30);
+  }
+
+  function closeKeysModal() {
+    modal.hidden = true;
+  }
+
+  btnKeys.addEventListener("click", openKeysModal);
+  document.getElementById("btn-close-modal").addEventListener("click", closeKeysModal);
+  document.getElementById("btn-cancel-modal").addEventListener("click", closeKeysModal);
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closeKeysModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !modal.hidden) closeKeysModal();
+  });
+
+  document.getElementById("btn-toggle-iv-vis").addEventListener("click", (e) => {
+    const isPw = inputIv.type === "password";
+    inputIv.type = isPw ? "text" : "password";
+    e.currentTarget.textContent = isPw ? "隱藏" : "顯示";
+  });
+
+  document.getElementById("btn-toggle-gm-vis").addEventListener("click", (e) => {
+    const isPw = inputGm.type === "password";
+    inputGm.type = isPw ? "text" : "password";
+    e.currentTarget.textContent = isPw ? "隱藏" : "顯示";
+  });
+
+  document.getElementById("btn-clear-keys").addEventListener("click", () => {
+    clearStoredKeys();
+    inputIv.value = "";
+    inputGm.value = "";
+    closeKeysModal();
+    loadDashboard(true);
+  });
+
+  document.getElementById("keys-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    saveStoredKeys(inputIv.value.trim(), inputGm.value.trim(), selectMode.value);
+    closeKeysModal();
+    loadDashboard(true);
+  });
 
   // Theme Toggle
   const savedTheme = localStorage.getItem("ig_dash_theme") || "dark";
@@ -119,11 +237,220 @@
     loadDashboard(true);
   });
 
+  // Browser-direct Intervals.icu CORS read-only fetcher (works on pure static GitHub Pages without any backend!)
+  function fmtPaceJs(mps) {
+    if (!mps || mps <= 0.1) return "—";
+    const sec = 1000.0 / mps;
+    let m = Math.floor(sec / 60);
+    let s = Math.round(sec % 60);
+    if (s === 60) { m += 1; s = 0; }
+    return `${m}:${String(s).padStart(2, "0")}`;
+  }
+
+  function fmtDurClockJs(secs) {
+    if (!secs || secs <= 0) return "0:00";
+    const t = Math.round(secs);
+    const h = Math.floor(t / 3600);
+    const m = Math.floor((t % 3600) / 60);
+    const s = t % 60;
+    return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+
+  function fmtDurHkJs(secs) {
+    if (!secs || secs <= 0) return "—";
+    const t = Math.round(secs);
+    const h = Math.floor(t / 3600);
+    const m = Math.floor((t % 3600) / 60);
+    return h > 0 ? `${h}小時${String(m).padStart(2, "0")}分` : `${m}分鐘`;
+  }
+
+  async function fetchIntervalsDirectFromBrowser(ivKey, hasGarminKey) {
+    const auth = "Basic " + btoa(`API_KEY:${ivKey}`);
+    const headers = { Authorization: auth, Accept: "application/json" };
+    const base = "https://intervals.icu/api/v1";
+
+    const profResp = await fetch(`${base}/athlete/0`, { headers });
+    if (!profResp.ok) {
+      throw new Error(`Intervals.icu API Key 驗證失敗 (HTTP ${profResp.status})`);
+    }
+    const profile = await profResp.json();
+    const tz = profile.timezone || "Asia/Hong_Kong";
+
+    const fmtDateInTz = (dateObj) =>
+      new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(dateObj);
+
+    const now = new Date();
+    const today = fmtDateInTz(now);
+    const yest = fmtDateInTz(new Date(now.getTime() - 86400000));
+    const oldest = fmtDateInTz(new Date(now.getTime() - 2 * 86400000));
+
+    const [wellResp, actResp] = await Promise.all([
+      fetch(`${base}/athlete/0/wellness?oldest=${oldest}&newest=${today}`, { headers }),
+      fetch(`${base}/athlete/0/activities?oldest=${oldest}&newest=${today}`, { headers }),
+    ]);
+
+    const wellnessList = wellResp.ok ? await wellResp.json() : [];
+    const actsList = actResp.ok ? await actResp.json() : [];
+
+    let actDetail = null;
+    if (Array.isArray(actsList) && actsList.length > 0) {
+      actsList.sort((a, b) => String(b.start_date_local || "").localeCompare(String(a.start_date_local || "")));
+      const latestId = encodeURIComponent(actsList[0].id);
+      const detResp = await fetch(`${base}/activity/${latestId}?intervals=true`, { headers });
+      actDetail = detResp.ok ? await detResp.json() : actsList[0];
+    }
+
+    const timeline = (Array.isArray(wellnessList) ? wellnessList : [])
+      .sort((a, b) => String(a.id || "").localeCompare(String(b.id || "")))
+      .map((w) => {
+        const ctl = Math.round((w.ctl || 0) * 10) / 10;
+        const atl = Math.round((w.atl || 0) * 10) / 10;
+        const tsb = Math.round((ctl - atl) * 10) / 10;
+        return {
+          date: w.id,
+          short_date: String(w.id || "").slice(5).replace("-", "/"),
+          ctl,
+          atl,
+          tsb,
+          acwr: ctl > 0 ? Math.round((atl / ctl) * 100) / 100 : 0,
+          hrv: w.hrv ?? null,
+          rhr: w.restingHR ?? null,
+          sleep_hk: fmtDurHkJs(w.sleepSecs),
+          sleep_score: w.sleepScore ?? null,
+          steps: w.steps ?? null,
+          floors: w.floorsClimbed ?? null,
+          vo2max: w.vo2max ?? null,
+        };
+      });
+
+    const latestW = timeline[timeline.length - 1] || {};
+    const prevW = timeline.length >= 2 ? timeline[timeline.length - 2] : {};
+
+    let normAct = null;
+    if (actDetail) {
+      const zt = actDetail.icu_hr_zone_times || [];
+      const zb = actDetail.icu_hr_zones || [];
+      const zTot = zt.reduce((s, v) => s + v, 0);
+      const zNames = ["Z1 恢復", "Z2 有氧", "Z3 節奏", "Z4 閾值", "Z5 無氧"];
+      const zones = zt.slice(0, 5).map((secs, idx) => ({
+        zone: idx + 1,
+        name: zNames[idx],
+        bounds: idx === 0 && zb[0] ? `≤${zb[0]}` : (zb[idx - 1] && zb[idx] ? `${zb[idx - 1] + 1}–${zb[idx]}` : ""),
+        duration: fmtDurClockJs(secs),
+        pct: zTot > 0 ? Math.round((secs / zTot) * 1000) / 10 : 0,
+      }));
+      const splits = (actDetail.icu_intervals || []).map((sp, idx) => {
+        const cad = sp.average_cadence;
+        const spm = cad && cad < 120 ? Math.round(cad * 2) : (cad ? Math.round(cad) : null);
+        return {
+          km: `KM ${idx + 1}`,
+          dist_km: `${((sp.distance || 0) / 1000).toFixed(2)} km`,
+          pace: fmtPaceJs(sp.average_speed),
+          avg_hr: sp.average_heartrate,
+          max_hr: sp.max_heartrate,
+          cadence_spm: spm,
+          zone: sp.zone || 1,
+        };
+      });
+      const cadMain = actDetail.average_cadence;
+      normAct = {
+        name: actDetail.name || "最新訓練",
+        start_local: String(actDetail.start_date_local || "").replace("T", " ").slice(0, 16),
+        device: actDetail.device_name || "Garmin",
+        distance_km: Math.round(((actDetail.distance || 0) / 1000) * 100) / 100,
+        duration_clock: fmtDurClockJs(actDetail.moving_time),
+        pace: fmtPaceJs(actDetail.pace || actDetail.average_speed),
+        avg_hr: actDetail.average_heartrate,
+        max_hr: actDetail.max_heartrate,
+        elev_gain_m: actDetail.total_elevation_gain ? Math.round(actDetail.total_elevation_gain) : null,
+        elev_loss_m: actDetail.total_elevation_loss ? Math.round(actDetail.total_elevation_loss) : null,
+        garmin_elev_m: null,
+        intervals_elev_m: null,
+        icu_load: actDetail.icu_training_load,
+        avg_power: actDetail.icu_average_watts,
+        norm_power: actDetail.icu_weighted_avg_watts,
+        calories: actDetail.calories,
+        cadence_spm: cadMain && cadMain < 120 ? Math.round(cadMain * 2) : (cadMain ? Math.round(cadMain) : null),
+        gct_ms: actDetail.average_stance_time ? Math.round(actDetail.average_stance_time) : null,
+        gct_pct: actDetail.average_stance_time_percent ? Math.round(actDetail.average_stance_time_percent * 10) / 10 : null,
+        stride_cm: actDetail.average_step_length ? Math.round(actDetail.average_step_length / 10) : null,
+        vertical_osc_cm: actDetail.average_vertical_oscillation ? Math.round(actDetail.average_vertical_oscillation) / 10 : null,
+        vertical_ratio_pct: actDetail.average_vertical_ratio ? Math.round(actDetail.average_vertical_ratio * 10) / 10 : null,
+        temp_min: actDetail.min_temp,
+        temp_max: actDetail.max_temp,
+        temp_avg: actDetail.average_temp ? Math.round(actDetail.average_temp * 10) / 10 : null,
+        rpe: actDetail.icu_rpe,
+        feel: actDetail.feel,
+        z1_z2_pct: zones.length >= 2 ? Math.round((zones[0].pct + zones[1].pct) * 10) / 10 : null,
+        zones,
+        splits,
+      };
+    }
+
+    let score = 72;
+    if ((latestW.sleep_score || 0) >= 80) score += 10;
+    else if (latestW.sleep_score && latestW.sleep_score < 60) score -= 10;
+    if ((latestW.tsb ?? 0) >= -10) score += 6;
+    score = Math.max(30, Math.min(96, score));
+
+    return {
+      meta: {
+        fetched_at_local: new Date().toLocaleString("sv-SE", { timeZone: tz }),
+        last_watch_sync: today,
+        timezone: tz,
+        window: { yesterday: yest, today },
+        athlete_name: profile.name || "Athlete",
+        device: (normAct && normAct.device) || "Garmin Watch",
+        read_only: true,
+        key_source: "browser_direct_cors",
+        sources: {
+          intervals: { ok: true, error: null },
+          garmin: {
+            ok: false,
+            error: hasGarminKey
+              ? "純靜態網頁（如 GitHub Pages）受 Garmin CORS 限制無法由瀏覽器直連，如要讀取 Body Battery / 睡眠階段請配合本專案後端運行"
+              : "未設定 Garmin Key（已使用 Intervals.icu 同步數據）",
+          },
+        },
+      },
+      coaching: {
+        readiness_score: score,
+        badges: [
+          { text: "瀏覽器本機直連 Intervals.icu", tone: "good" },
+          ...(latestW.sleep_score ? [{ text: `睡眠 ${Math.round(latestW.sleep_score)} 分`, tone: latestW.sleep_score >= 75 ? "good" : "warn" }] : []),
+        ],
+        headline: `已直接喺你嘅瀏覽器用本機 API Key 只讀拉取最新 Intervals.icu 數據！目前 CTL ${latestW.ctl ?? "—"}、ATL ${latestW.atl ?? "—"}、Form (TSB) ${latestW.tsb ?? "—"}，昨晚 HRV ${latestW.hrv ?? "—"} ms、睡眠 ${latestW.sleep_hk || "—"}。`,
+        training_tips: [
+          `目前體能 CTL ${latestW.ctl ?? "—"}、短期疲勞 ATL ${latestW.atl ?? "—"}、負荷比 ${latestW.acwr ?? "—"}。`,
+          (latestW.tsb ?? 0) < -12 ? "短期疲勞偏高，今日建議輕鬆 Z1–Z2 有氧恢復或休息。" : "負荷處於可控範圍，可按身體感覺進行有氧訓練。",
+        ],
+        recovery_tips: [
+          `昨晚睡眠 ${latestW.sleep_hk || "—"}（分數 ${latestW.sleep_score ?? "—"}），HRV ${latestW.hrv ?? "—"} ms，靜息心率 ${latestW.rhr ?? "—"} bpm。`,
+        ],
+        technique_tips: normAct
+          ? [`最近一課「${normAct.name}」跑咗 ${normAct.distance_km} km（均速 ${normAct.pace}/km，均心 ${normAct.avg_hr ?? "—"} bpm）。`]
+          : ["近期未有新運動紀錄。"],
+      },
+      vitals: {
+        latest: latestW,
+        previous: prevW,
+        vo2_max: latestW.vo2max || prevW.vo2max || null,
+      },
+      timeline,
+      hrv: {},
+      sleep: {},
+      body_battery: {},
+      activity: normAct,
+    };
+  }
+
   async function loadDashboard(forceRefresh) {
-    if (window.__PRELOADED_DATA__ && !forceRefresh) {
+    const stored = getStoredKeys();
+    const hasLocalKeys = Boolean(stored.iv || stored.gm);
+
+    if (window.__PRELOADED_DATA__ && !forceRefresh && !hasLocalKeys) {
       state.data = window.__PRELOADED_DATA__;
       state.isStaticOnly = true;
-      btnRefresh.hidden = true;
       renderAll();
       return;
     }
@@ -138,46 +465,73 @@
       if (state.anon) params.set("anon", "true");
       if (state.token) params.set("token", state.token);
 
-      const resp = await fetch(`./api/dashboard?${params.toString()}`, { cache: "no-store" });
-      if (resp.status === 401) {
-        const entered = window.prompt("此儀表板受通行碼保護，請輸入存取通行碼 (DASHBOARD_ACCESS_TOKEN)：");
+      const reqHeaders = {};
+      if (stored.iv) reqHeaders["X-Intervals-Api-Key"] = stored.iv;
+      if (stored.gm) reqHeaders["X-Garmin-Api-Key"] = stored.gm;
+      if (state.token) reqHeaders["X-Access-Token"] = state.token;
+
+      let resp = null;
+      try {
+        resp = await fetch(`./api/dashboard?${params.toString()}`, {
+          cache: "no-store",
+          headers: reqHeaders,
+        });
+      } catch (_) {
+        resp = null;
+      }
+
+      if (resp && resp.status === 401 && !hasLocalKeys) {
+        const entered = window.prompt("此伺服器預設數據受通行碼保護。你可以輸入通行碼，或者按「取消」再用右上角「API Key 設定」輸入你自己嘅 API Key：");
         if (entered) {
           state.token = entered.trim();
           btnRefresh.disabled = false;
           return loadDashboard(forceRefresh);
         }
-        throw new Error("未授權：需要有效存取通行碼。");
-      }
-      if (!resp.ok) {
-        // Fallback to static ./data.json if hosted on GitHub Pages
-        const staticResp = await fetch("./data.json", { cache: "no-store" });
-        if (staticResp.ok) {
-          state.data = await staticResp.json();
-          state.isStaticOnly = true;
-          btnRefresh.hidden = true;
-          renderAll();
-          return;
-        }
-        throw new Error(`API 請求失敗 (HTTP ${resp.status})`);
+        openKeysModal();
+        return;
       }
 
-      state.data = await resp.json();
-      state.isStaticOnly = false;
-      if (state.data.activity && state.data.activity.splits && state.data.activity.splits.length > 0) {
-        state.selectedSplit = state.data.activity.splits.length - 1;
-      }
-      renderAll();
-    } catch (err) {
-      try {
-        const staticResp = await fetch("./data.json", { cache: "no-store" });
-        if (staticResp.ok) {
-          state.data = await staticResp.json();
-          state.isStaticOnly = true;
-          btnRefresh.hidden = true;
-          renderAll();
+      if (resp && resp.ok) {
+        const body = await resp.json();
+        if (body && body.needs_keys) {
+          document.getElementById("header-meta").textContent = body.message;
+          openKeysModal();
           return;
         }
-      } catch (_) {}
+        state.data = body;
+        state.isStaticOnly = false;
+        if (state.data.activity && state.data.activity.splits && state.data.activity.splits.length > 0) {
+          state.selectedSplit = state.data.activity.splits.length - 1;
+        }
+        renderAll();
+        return;
+      }
+
+      // No Python backend available (e.g. hosted on GitHub Pages):
+      // If user saved an Intervals.icu API key locally, fetch directly from Intervals.icu via CORS!
+      if (stored.iv) {
+        state.data = await fetchIntervalsDirectFromBrowser(stored.iv, Boolean(stored.gm));
+        state.isStaticOnly = false;
+        if (state.data.activity && state.data.activity.splits && state.data.activity.splits.length > 0) {
+          state.selectedSplit = state.data.activity.splits.length - 1;
+        }
+        renderAll();
+        return;
+      }
+
+      // Otherwise check for static ./data.json snapshot
+      const staticResp = await fetch("./data.json", { cache: "no-store" });
+      if (staticResp.ok) {
+        state.data = await staticResp.json();
+        state.isStaticOnly = true;
+        renderAll();
+        return;
+      }
+
+      // Prompt user to enter their own local API key
+      openKeysModal();
+      showError("請喺「API Key 設定」輸入你嘅個人只讀 API Key（只會儲存在你自己嘅瀏覽器）。");
+    } catch (err) {
       showError(`無法載入數據：${err.message || err}`);
     } finally {
       btnRefresh.disabled = false;
@@ -191,10 +545,16 @@
 
     const meta = d.meta || {};
     const displayAthlete = state.anon ? "運動員（匿名分享）" : (meta.athlete_name || "Athlete");
+    const keySourceLabel =
+      meta.key_source === "browser_local"
+        ? "本機瀏覽器 Key"
+        : meta.key_source === "browser_direct_cors"
+          ? "瀏覽器直連 Key"
+          : "伺服器預設 Key";
 
     document.getElementById("header-meta").innerHTML =
       `運動員：<strong>${esc(displayAthlete)}</strong> · 裝置：${esc(meta.device || "Garmin")} · 時區：${esc(meta.timezone)} · ` +
-      `窗口：${esc((meta.window || {}).yesterday)} 至 ${esc((meta.window || {}).today)} · 手錶同步：<strong>${esc(meta.last_watch_sync)}</strong>`;
+      `窗口：${esc((meta.window || {}).yesterday)} 至 ${esc((meta.window || {}).today)} · 憑證來源：<strong>${esc(keySourceLabel)}</strong>`;
 
     document.getElementById("footer-sync").textContent =
       `API 讀取時間：${meta.fetched_at_local || "—"}${meta.from_cache ? "（快取）" : "（即時直連）"}`;
@@ -208,7 +568,9 @@
       const errs = [];
       if (!ivOk) errs.push(`Intervals.icu: ${((meta.sources || {}).intervals || {}).error || "未連線"}`);
       if (!gmOk) errs.push(`Garmin API: ${((meta.sources || {}).garmin || {}).error || "未連線"}`);
-      showError(`部分資料源未能直連（${errs.join("；")}），以下顯示目前已取得嘅只讀數據。`);
+      showError(`提示：${errs.join("；")}`);
+    } else {
+      showError("");
     }
 
     renderVerdict(d.coaching || {});
@@ -254,7 +616,6 @@
     const bbToday = (d.body_battery || {}).today || {};
     const sleepToday = (d.sleep || {}).today || {};
 
-    // TSB
     const tsb = latest.tsb;
     document.getElementById("kpi-tsb").textContent = tsb !== undefined ? tsb.toFixed(1) : "—";
     if (tsb !== undefined && prev.tsb !== undefined) {
@@ -266,20 +627,18 @@
     document.getElementById("kpi-tsb-sub").textContent =
       `CTL ${latest.ctl ?? "—"} · ATL ${latest.atl ?? "—"} · 負荷比 ${latest.acwr ?? "—"}`;
 
-    // HRV
     const hrvVal = hrvToday.last_night_avg ?? latest.hrv;
     document.getElementById("kpi-hrv").innerHTML = hrvVal
       ? `${esc(hrvVal)} <span class="kpi-unit">ms</span>`
       : "—";
-    const st = hrvToday.status || "SYNCED";
+    const st = hrvToday.status || (hrvVal ? "SYNCED" : "—");
     const stEl = document.getElementById("kpi-hrv-status");
     stEl.textContent = st;
     stEl.className = `kpi-delta tabular ${st === "BALANCED" ? "text-good" : st === "UNBALANCED" ? "text-warn" : ""}`;
     document.getElementById("kpi-hrv-sub").textContent = hrvToday.balanced_low
       ? `7日均 ${hrvToday.weekly_avg ?? "—"} · 平衡區 ${hrvToday.balanced_low}–${hrvToday.balanced_upper} ms`
-      : `近期走勢已同步自 Intervals.icu`;
+      : `同步自 Intervals.icu Wellness`;
 
-    // Body Battery
     if (bbToday && bbToday.max !== null && bbToday.max !== undefined) {
       document.getElementById("kpi-bb").innerHTML =
         `${esc(bbToday.max)} <span class="kpi-unit">→ ${esc(bbToday.latest ?? "—")}</span>`;
@@ -289,10 +648,10 @@
         `峰值 ${bbToday.max} · 最新尚餘 ${bbToday.latest ?? "—"}`;
     } else {
       document.getElementById("kpi-bb").textContent = latest.bb_max ? `${latest.bb_max} → ${latest.bb_latest}` : "—";
-      document.getElementById("kpi-bb-sub").textContent = "需直連 Garmin Personal API";
+      document.getElementById("kpi-bb-charged").textContent = "—";
+      document.getElementById("kpi-bb-sub").textContent = "需配合後端及 Garmin Key";
     }
 
-    // Sleep
     const sScore = sleepToday.score ?? latest.sleep_score;
     document.getElementById("kpi-sleep").innerHTML = sScore
       ? `${esc(Math.round(sScore))} <span class="kpi-unit">分</span>`
@@ -307,7 +666,6 @@
     const extra = sleepToday.deep_pct !== undefined ? ` · 深睡 ${sleepToday.deep_pct}% · REM ${sleepToday.rem_pct}%` : "";
     document.getElementById("kpi-sleep-sub").textContent = `${dur}${extra}`;
 
-    // Tab label update
     if (d.activity) {
       document.getElementById("tab-workout").textContent =
         `最新訓練拆解（${d.activity.distance_km} km）`;
@@ -322,8 +680,8 @@
     const cap = document.getElementById("bb-caption");
 
     if (!bbObj || !bbObj.points || bbObj.points.length < 2) {
-      wrap.innerHTML = `<p class="callout-note">此日期暫未有 Garmin Body Battery 時間序列數據。</p>`;
-      cap.textContent = "請確認手錶已同步至 Garmin Connect 及已設定有效嘅 GARMIN_PERSONAL_API_KEY。";
+      wrap.innerHTML = `<p class="callout-note">暫未載入 Garmin Body Battery 時間序列數據。</p>`;
+      cap.textContent = "喺後端伺服器模式下，撳右上角「API Key 設定」填入你嘅 Garmin Personal API Key 即可顯示完整電量曲線。";
       return;
     }
 
@@ -391,8 +749,8 @@
     let series, minY, maxY, ticks, bandSvg = "";
     if (state.trendMode === "load") {
       const vals = rows.flatMap((r) => [r.ctl, r.atl, r.tsb]).filter((v) => v !== null && v !== undefined);
-      minY = Math.min(-20, Math.floor((Math.min(...vals) - 5) / 10) * 10);
-      maxY = Math.max(65, Math.ceil((Math.max(...vals) + 8) / 10) * 10);
+      minY = Math.min(-20, Math.floor(((vals.length ? Math.min(...vals) : 0) - 5) / 10) * 10);
+      maxY = Math.max(65, Math.ceil(((vals.length ? Math.max(...vals) : 50) + 8) / 10) * 10);
       ticks = [minY, 0, Math.round(maxY * 0.33), Math.round(maxY * 0.66), maxY];
       series = [
         { key: "atl", label: "短期疲勞 ATL", color: "var(--status-warn)" },
@@ -719,7 +1077,7 @@
         </div>
       `;
     } else {
-      hrvEl.innerHTML = `<h2>HRV 恢復紀錄</h2><p class="callout-note">Garmin 個人基準帶需直連 Garmin Personal API 先可顯示。</p>`;
+      hrvEl.innerHTML = `<h2>HRV 恢復紀錄</h2><p class="callout-note">Garmin 個人基準帶需配合後端及 Garmin Personal API Key 顯示（單日 HRV 數值已列於下方總表）。</p>`;
     }
 
     const sT = (d.sleep || {}).today;
@@ -752,7 +1110,7 @@
         ${sY ? renderSleepBar(`前晚 (${sY.date})`, sY) : ""}
       `;
     } else {
-      sleepEl.innerHTML = `<h2>睡眠紀錄</h2><p class="callout-note">詳細深／淺／REM 睡眠階段需直連 Garmin Personal API。</p>`;
+      sleepEl.innerHTML = `<h2>睡眠紀錄</h2><p class="callout-note">詳細深／淺／REM 睡眠階段需配合後端及 Garmin Personal API Key（總睡眠時長同分數已列於下方總表）。</p>`;
     }
 
     const tRows = (d.timeline || []).map((r) => `

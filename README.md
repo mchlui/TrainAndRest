@@ -1,64 +1,57 @@
-# Intervals.icu × Garmin 訓練及恢復即時儀表板（繁體中文・廣東話）
+# Intervals.icu × Garmin 訓練及恢復即時儀表板（繁體中文・廣東話｜支援自攜 API Key）
 
-嚴格**只讀（Read-Only）**雙源運動與恢復分析項目：透過 **Intervals.icu Personal API** 同 **Garmin Connect Personal API** 即時讀取過去一日最新訓練負荷（CTL / ATL / Form TSB）、跑步功率與每公里分段、跑姿動態、睡眠階段（深睡 / 淺睡 / REM）、HRV 個人平衡區間、Body Battery 曲線、全天候壓力同體能年齡，並以自然廣東話提供互動儀表板同教練建議。
-
-## 安全與私隱保證
-
-- **100% 嚴格只讀**：程式底層鎖死只允許 `GET` 資料請求（以及 Garmin 官方唯一換取短期唯讀 Bearer JWT 之 `/personal-api-key/token` 端點），**絕不修改任何活動、訓練計劃、Wellness 或帳戶設定**。
-- **零密鑰外洩**：所有 API Key 均由伺服器環境變數或 GitHub Secrets 讀取，絕不寫入前端 HTML/JS 或 Git 紀錄；Garmin 短期 JWT 只存於後端記憶體，唔落地寫檔。
-- **分享友善**：內置一鍵**「匿名分享」**開關（或網址加 `?anon=1`），即時隱藏運動員姓名、實際年齡同活動地點名稱；亦支援設定 `DASHBOARD_ACCESS_TOKEN` 通行碼保護。
+嚴格**只讀（Read-Only）**雙源運動與恢復分析項目：支援每位用家**喺自己瀏覽器本機輸入及儲存個人 API Key（BYOK）**，即時讀取 **Intervals.icu** 與 **Garmin Connect Personal API** 過去一日最新訓練負荷（CTL / ATL / Form TSB）、跑步功率與每公里分段、跑姿動態、睡眠階段（深睡 / 淺睡 / REM）、HRV 個人平衡區間、Body Battery 曲線、全天候壓力同體能年齡，並以自然廣東話提供互動儀表板同教練建議。
 
 ---
 
-## 兩種部署及分享方式
+## 核心特色與私隱安全保證
 
-### 方式 A：即時直連 API 伺服器（開網頁／撳掣即刻拉最新 API）
+1. **自攜 API Key 本機儲存（BYOK）**：
+   - 點擊右上角 **「API Key 設定」** 即可貼上你個人嘅只讀 API Key。
+   - 採用瀏覽器 **`localStorage`**（記住喺自己部機）或 **`sessionStorage`**（只限今次分頁，閂分頁即自動清除）——比傳統 Cookie 更安全，唔會隨靜態資源自動外傳，亦提供一鍵 **「清除本機 Key」** 按鈕。
+   - 當使用自攜 Key 時，後端**絕不寫檔、絕不記 Log、亦絕不將你嘅健康數據存入伺服器快取**。
+2. **100% 嚴格只讀安全鎖**：
+   - 底層鎖死只允許 `GET` 資料請求（以及 Garmin 官方唯一換取短期唯讀 JWT 之 `/personal-api-key/token` 端點），**絕不修改任何活動、訓練計劃、Wellness 或帳戶設定**。
+3. **雙模式運作**：
+   - **完整雙源模式（FastAPI / Docker 後端）**：同時直連 Intervals.icu + Garmin Connect Personal API（突破 Garmin 瀏覽器 CORS 限制，完整呈現 Body Battery 時間曲線、睡眠深／淺／REM 階段及 HRV 個人平衡帶）。
+   - **純靜態無後端模式（如 GitHub Pages）**：用家喺瀏覽器填入 Intervals.icu API Key 後，可直接由瀏覽器經 CORS 向 Intervals.icu 只讀拉取最新訓練、分段、跑姿同同步咗嘅 HRV / 睡眠 / 靜息心率數據，完全唔經任何第三方伺服器！
+4. **一鍵匿名分享**：右上角切換 **「匿名分享」**（或網址加 `?anon=1`），即時隱藏姓名、實際年齡同活動地點名稱，方便截圖或分享俾教練／跑友。
 
-適合本機運行、自架 NAS / VPS，或一鍵部署去 **Render / Railway / Fly.io / Google Cloud Run**（附 `Dockerfile`）：
+---
+
+## 快速開始（用家無需改 Code，開網頁即用）
+
+### 方式 1：Docker / 本機啟動（支援完整 Intervals.icu + Garmin 雙源直連）
+
+無需預先喺伺服器填任何 `.env` 密鑰，直接啟動後打開網頁，每位用家各自喺瀏覽器右上角 **「API Key 設定」** 輸入自己條 Key 即可：
 
 ```bash
-# 1. 複製環境變數範本並填入你嘅 API Key
-cp .env.example .env
-
-# 2. 安裝依賴（Python 3.12+）
+# Python 直接啟動（Python 3.12+）
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-
-# 3. 啟動即時 API 儀表板伺服器
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-打開 `http://localhost:8000` 即可睇到最新數據，隨時喺右上角撳 **「即時刷新 API」** 重新直連 Intervals.icu 同 Garmin 拉最新同步紀錄。
-
-#### Docker 一鍵啟動
+或使用 Docker（亦可一鍵部署上 Render / Fly.io / Railway / Cloud Run 俾跑友一齊用各自嘅 Key）：
 
 ```bash
 docker build -t intervals-garmin-dashboard .
-docker run --rm -p 8000:8000 --env-file .env intervals-garmin-dashboard
+docker run --rm -p 8000:8000 intervals-garmin-dashboard
 ```
+
+> *進階（個人自用免填）：如果你係自己一個人自架，亦可以 `cp .env.example .env` 填入預設環境變數 Key，並可選配 `DASHBOARD_ACCESS_TOKEN` 通行碼保護。*
+
+### 方式 2：GitHub Pages 純前端模式
+
+Repo 內置 [`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml)，喺 GitHub Repo **Settings → Pages → Source** 揀 **GitHub Actions** 即可自動部署公開網頁。任何用家打開 GitHub Pages 網址後，喺右上角輸入自己嘅 **Intervals.icu API Key**，瀏覽器就會直接向 Intervals.icu 拉取最新只讀數據並儲存 Key 喺自己部機。
 
 ---
 
-### 方式 B：免伺服器 GitHub Actions + GitHub Pages（免費公開／分享連結）
+## 點樣拎個人只讀 API Key？
 
-唔想租／管伺服器嘅話，本 repo 已內置 [`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml)：
-
-1. 去 GitHub Repo → **Settings → Secrets and variables → Actions → New repository secret**，新增：
-   - `INTERVALS_ICU_API_KEY`：Intervals.icu `Settings → Developer Settings` 內嘅 API Key
-   - `GARMIN_PERSONAL_API_KEY`：Garmin Connect Web `Settings → Account → Personal API Token` 建立嘅只讀 Key
-2. 去 **Settings → Pages**，喺 **Build and deployment → Source** 揀 **GitHub Actions**。
-3. 去 **Actions → Refresh & Deploy Cantonese Dashboard to GitHub Pages** 撳 **Run workflow**，幾十秒就會自動經 API 拉最新數據並發布成條分享網址（預設開啟匿名保護 `DEFAULT_ANONYMOUS=true`，亦可每日早晚定時更新或隨時手動一鍵刷新）。
-
----
-
-### 匯出單檔離線 HTML（方便 WhatsApp / Signal / Email 直接傳俾教練或跑友）
-
-```bash
-python3 scripts/build_static.py --out dist --anon --single-file
-```
-
-執行後 `dist/index.html` 會將樣式、互動圖表同最新數據打包成**單一離線檔案**（唔含任何 API Key），對方用手機或電腦瀏覽器直接打開就睇到完整互動分頁。
+- **Intervals.icu API Key**：登入 Intervals.icu 網頁版 → **Settings → Developer Settings → API Key**（系統自動以 Athlete ID `0` 讀取你本人帳戶）。
+- **Garmin Connect Personal API Key**：登入 Garmin Connect 網頁版 → **Settings → Account → Personal API Token → Create Key**（官方個人只讀 Key）。
 
 ---
 
@@ -66,19 +59,19 @@ python3 scripts/build_static.py --out dist --anon --single-file
 
 ```text
 intervals-garmin-dashboard/
-├── .github/workflows/deploy-pages.yml  # GitHub Pages 自動／手動刷新工作流
+├── .github/workflows/deploy-pages.yml  # 自動部署 BYOK 網頁至 GitHub Pages
 ├── app/
 │   ├── clients.py                      # 嚴格只讀 Intervals.icu & Garmin Personal API 客戶端
 │   ├── analyzer.py                     # 雙源數據校準、匿名脫敏、廣東話動態教練分析
-│   ├── main.py                         # FastAPI 即時 API 伺服器（含快取與通行碼保護）
+│   ├── main.py                         # FastAPI 即時伺服器（支援 BYOK Header 零落盤模式）
 │   └── static/
-│       ├── index.html                  # 響應式語義化儀表板頁面
+│       ├── index.html                  # 儀表板介面 + 本機 API Key 設定對話框
 │       ├── styles.css                  # Vanilla CSS 深／淺色運動數據設計系統
-│       └── app.js                      # 即時刷新、匿名切換及 SVG 互動圖表引擎
+│       └── app.js                      # 本機 localStorage/sessionStorage 管理 + CORS 直連 + SVG 圖表
 ├── scripts/
-│   └── build_static.py                 # 靜態網站／單檔離線 HTML 匯出工具
+│   └── build_static.py                 # 可選：匯出單檔離線 HTML 分享工具
 ├── tests/
-│   └── test_dashboard.py               # 只讀安全鎖與數據轉換單元測試
+│   └── test_dashboard.py               # 只讀安全鎖、BYOK Header 隔離與匿名脫敏單元測試
 ├── .env.example
 ├── Dockerfile
 └── requirements.txt

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>訓練同恢復即時儀表板｜Intervals.icu × Garmin</title>
-  <meta name="description" content="以繁體中文及自然廣東話即時分析 Intervals.icu 與 Garmin Connect 只讀訓練負荷、睡眠、HRV 及 Body Battery 恢復狀況。" />
+  <meta name="description" content="以繁體中文及自然廣東話即時分析 Intervals.icu 與 Garmin Connect 只讀訓練負荷、睡眠、HRV 及 Body Battery 恢復狀況。支援用家於瀏覽器本機儲存個人 API Key。" />
   <link rel="stylesheet" href="./static/styles.css" id="external-css-link" />
 </head>
 <body>
@@ -15,7 +15,7 @@
           <span>訓練同恢復狀況儀表板</span>
           <span class="readonly-tag">嚴格只讀 API</span>
         </h1>
-        <p class="meta-subtitle" id="header-meta">正在經 API 即時讀取最新訓練同恢復數據…</p>
+        <p class="meta-subtitle" id="header-meta">正在檢查本機或伺服器 API Key 設定…</p>
       </div>
 
       <div class="toolbar">
@@ -27,7 +27,10 @@
           <span class="dot" id="dot-garmin"></span>
           <span>Garmin API</span>
         </span>
-        <button type="button" class="btn" id="btn-anon" aria-pressed="false" title="隱藏姓名、年齡等個人資料方便分享">
+        <button type="button" class="btn" id="btn-keys" title="喺你自己部機嘅瀏覽器設定或清除個人 API Key">
+          API Key 設定
+        </button>
+        <button type="button" class="btn" id="btn-anon" aria-pressed="false" title="隱藏姓名、年齡等個人資料方便截圖或分享">
           匿名分享：關
         </button>
         <button type="button" class="btn" id="btn-theme" title="切換深色／淺色主題">
@@ -45,7 +48,7 @@
     <section class="verdict-card" aria-label="綜合評估">
       <div class="verdict-copy">
         <div class="badge-row" id="verdict-badges"></div>
-        <p class="verdict-text" id="verdict-headline">載入緊最新身體恢復同訓練負荷分析…</p>
+        <p class="verdict-text" id="verdict-headline">準備就緒：如首次使用，請撳右上角「API Key 設定」輸入你嘅只讀 Key。</p>
       </div>
       <div class="readiness-gauge" id="readiness-ring"></div>
     </section>
@@ -162,9 +165,66 @@
     </main>
 
     <footer class="footer">
-      <span>嚴格只讀模式 · Intervals.icu API × Garmin Connect Personal API · 絕不修改任何活動、計劃或帳戶設定</span>
+      <span>嚴格只讀模式 · API Key 只存於你個人瀏覽器本機 · 絕不修改任何活動、計劃或帳戶設定</span>
       <span id="footer-sync" class="tabular">—</span>
     </footer>
+  </div>
+
+  <!-- Local Browser BYOK Settings Modal -->
+  <div id="keys-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="keys-modal-title" hidden>
+    <div class="modal-dialog">
+      <div class="modal-head">
+        <div>
+          <h2 id="keys-modal-title">個人 API Key 本機設定（只讀）</h2>
+          <p>你輸入嘅 Key 只會儲存在<strong>你自己部機嘅瀏覽器</strong>（比 Cookie 更安全，唔會隨靜態資源自動傳送，伺服器亦絕不寫檔或快取你嘅資料）。</p>
+        </div>
+        <button type="button" class="btn" id="btn-close-modal" aria-label="關閉視窗">✕</button>
+      </div>
+
+      <form id="keys-form" autocomplete="off">
+        <div class="form-field">
+          <label for="input-intervals-key">
+            <span>Intervals.icu Personal API Key</span>
+            <span style="color:var(--text-muted);font-weight:400;">支援純前端直連 + 後端模式</span>
+          </label>
+          <div class="input-row">
+            <input type="password" id="input-intervals-key" class="text-input" placeholder="貼上 Intervals.icu Developer Settings API Key" />
+            <button type="button" class="btn" id="btn-toggle-iv-vis">顯示</button>
+          </div>
+          <div class="form-hint">位置：登入 Intervals.icu → <strong>Settings → Developer Settings → API Key</strong>（系統會自動用 Athlete ID <code>0</code> 只讀讀取你帳戶）。</div>
+        </div>
+
+        <div class="form-field">
+          <label for="input-garmin-key">
+            <span>Garmin Connect Personal API Key（可選）</span>
+            <span style="color:var(--text-muted);font-weight:400;">需配合後端 API 伺服器</span>
+          </label>
+          <div class="input-row">
+            <input type="password" id="input-garmin-key" class="text-input" placeholder="貼上 Garmin Connect Personal API Token" />
+            <button type="button" class="btn" id="btn-toggle-gm-vis">顯示</button>
+          </div>
+          <div class="form-hint">位置：登入 Garmin Connect 網頁版 → <strong>Settings → Account → Personal API Token → Create Key</strong>（官方個人只讀 Key；如只用純靜態 GitHub Pages，因 Garmin 封鎖瀏覽器 CORS，將自動只用 Intervals.icu 同步數據）。</div>
+        </div>
+
+        <div class="form-field">
+          <label for="select-storage-mode">
+            <span>本機儲存方式</span>
+          </label>
+          <select id="select-storage-mode" class="select-input">
+            <option value="local">記住喺呢部裝置嘅瀏覽器（localStorage — 下次開網頁免重入）</option>
+            <option value="session">只限今次分頁（sessionStorage — 閂分頁即自動清除，適合公用電腦）</option>
+          </select>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-danger" id="btn-clear-keys">清除本機 Key</button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn" id="btn-cancel-modal">取消</button>
+            <button type="submit" class="btn btn-primary" id="btn-save-keys">儲存並即時拉取數據</button>
+          </div>
+        </div>
+      </form>
+    </div>
   </div>
 
   <script>

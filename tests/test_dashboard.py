@@ -119,6 +119,24 @@ class DashboardUnitTests(unittest.TestCase):
         self.assertIsNone(anon["vitals"]["chronological_age"])
         self.assertEqual(anon["activity"]["name"], "戶外有氧訓練")
 
+    def test_byok_needs_keys_when_server_unconfigured(self):
+        import os
+        from unittest.mock import patch
+        from app.main import get_live_dashboard
+
+        with patch.dict(os.environ, {"INTERVALS_ICU_API_KEY": "", "GARMIN_PERSONAL_API_KEY": "", "GARMIN_CONNECT_PERSONAL_KEY": ""}, clear=False):
+            resp = get_live_dashboard(
+                refresh=False,
+                anon=False,
+                token=None,
+                x_access_token=None,
+                x_intervals_api_key=None,
+                x_garmin_api_key=None,
+            )
+            import json
+            body = json.loads(resp.body.decode("utf-8"))
+            self.assertTrue(body.get("needs_keys"))
+
 
 if __name__ == "__main__":
     unittest.main()

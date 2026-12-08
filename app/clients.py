@@ -99,14 +99,12 @@ def _http_request(
 
 
 class GarminTokenManager:
-    """Thread-safe in-memory JWT cache for Garmin Connect Personal API."""
+    """Thread-safe ephemeral in-memory JWT cache keyed by SHA-256 of the API key (never written to disk)."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_entries: int = 32) -> None:
         self._lock = threading.Lock()
-        self._token: str | None = None
-        self._expires_at: float = 0.0
-        self._base_url: str = GARMIN_GLOBAL_BASE_URL
-        self._key_fingerprint: int = 0
+        self._entries: dict[str, tuple[str, float, str]] = {}
+        self._max_entries = max_entries
 
     @staticmethod
     def _decode_exp(jwt_token: str) -> float:
@@ -121,16 +119,13 @@ class GarminTokenManager:
             return time.time() + 3600
 
     def get_token(self, api_key: str, force_refresh: bool = False) -> tuple[str | None, str, dict[str, Any]]:
-        fp = hash(api_key)
+        import hashlib
+        fp = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
         with self._lock:
             now = time.time()
-            if (
-                not force_refresh
-                and self._token
-                and self._key_fingerprint == fp
-                and (self._expires_at - now) > 1800
-            ):
-                return self._token, self._base_url, {}
+            cached = self._entries.get(fp)
+            if not force_refresh and cached and (cached[1] - now) > 1800:
+                return cached[0], cached[2], {}
 
             preferred_region = os.environ.get("GARMIN_REGION", "global").strip().lower()
             hosts = (
@@ -157,14 +152,13 @@ class GarminTokenManager:
                     elif isinstance(body, dict):
                         jwt_str = body.get("access_token") or body.get("accessToken") or body.get("token")
                 if jwt_str:
-                    self._token = jwt_str
-                    self._expires_at = self._decode_exp(jwt_str)
-                    self._base_url = host
-                    self._key_fingerprint = fp
-                    return self._token, self._base_url, {}
+                    if len(self._entries) >= self._max_entries:
+                        self._entries.clear()
+                    self._entries[fp] = (jwt_str, self._decode_exp(jwt_str), host)
+                    return jwt_str, host, {}
                 errors[host] = status
 
-            return None, GARMIN_GLOBAL_BASE_URL, {"error": "Garmin Personal API 權杖換取失敗", "statuses": errors}
+            return None, GARMIN_GLOBAL_BASE_URL, {"error": "Garmin Personal API 權杖換取失敗 (請檢查 Key 是否有效)", "statuses": errors}
 
 
 _GARMIN_AUTH = GarminTokenManager()
